@@ -70,7 +70,7 @@
                 </div>
                 <h1 class="font-bold text-base sm:text-lg tracking-tight text-white truncate">
                     数字孪生学者 RPG
-                    <span class="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 ml-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 align-middle">v17</span>
+                    <span class="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 ml-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 align-middle">v18</span>
                 </h1>
             </div>
 
@@ -194,7 +194,7 @@
                 <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
                     <div>
                         <h2 class="font-bold text-lg text-white flex items-center gap-2"><i class="fa-solid fa-list-check text-cyan-400"></i><span id="taskPanelTitle">今日任务</span></h2>
-                        <p class="text-xs text-slate-400 mt-0.5">每天 0 点自动按「每日模板」刷新；勾选即结算 XP 与金币，并记入统计</p>
+                        <p class="text-xs text-slate-400 mt-0.5">每天 0 点自动按「每日模板」刷新；勾选即结算 XP 与金币，并记入那一天的统计。过去和未来的日子也可以勾选和修改</p>
                     </div>
                     <div class="flex items-center gap-2">
                         <button onclick="openTemplateModal()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs sm:text-sm font-medium transition flex items-center gap-1.5 cursor-pointer">
@@ -1523,9 +1523,11 @@
             const title = m === "today" ? "今日任务" : m === "past" ? `${d.getMonth() + 1}/${d.getDate()} 的记录` : `${d.getMonth() + 1}/${d.getDate()} 的计划`;
             document.getElementById("taskPanelTitle").textContent = title;
             const addBtn = document.getElementById("addTaskBtn");
-            addBtn.classList.toggle("hidden", m === "past");
+            addBtn.classList.remove("hidden");
             let badge = "";
-            if (m === "past") badge = `<span class="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">📜 记录 · 只能查看</span>`;
+            if (m === "past") badge = state.days[k]
+                ? `<span class="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">📜 记录 · 可补勾和修改</span>`
+                : `<span class="px-2 py-1 rounded-lg bg-slate-800 text-slate-400 border border-slate-700">📜 没有保存的任务单，按模板和完成记录还原，可补记</span>`;
             if (m === "future") badge = state.days[k]
                 ? `<span class="px-2 py-1 rounded-lg bg-purple-500/15 text-purple-300 border border-purple-500/30">🗓 已单独安排</span><button onclick="restoreFutureTemplate()" class="px-2 py-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer">恢复成模板</button>`
                 : `<span class="px-2 py-1 rounded-lg bg-slate-800 text-slate-400 border border-slate-700">🗓 按模板 · 改动只影响这一天</span>`;
@@ -1611,7 +1613,6 @@
             const m = viewMode(), k = vDate();
             const list = viewTasks();
 
-            // 更早的日子（这个功能上线之前）没有保存任务单，只能显示当天完成了哪些
             if (!list) {
                 const done = state.log[k] || [];
                 container.innerHTML = done.length
@@ -1641,7 +1642,7 @@
                 BUFF: { label: "⚡ Buff", cls: "bg-purple-500/15 text-purple-300 border-purple-500/30" },
                 LOW_POWER: { label: "🔋 保底", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" }
             };
-            const live = m === "today";
+            const live = true; // 今天、过去、未来都可以勾选
 
             container.innerHTML = filtered.map(task => {
                 const stat = getStat(task.statId);
@@ -1678,15 +1679,15 @@
                                     ${hasSteps ? `<span class="px-1.5 py-0.5 rounded font-mono border ${task.completed ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30" : "bg-cyan-500/10 text-cyan-300 border-cyan-500/30"}">☑ ${task.steps.filter(x => x.done).length}/${task.steps.length}</span>` : ""}
                                     ${goal ? `<span class="px-1.5 py-0.5 rounded font-medium border bg-purple-500/10 text-purple-300 border-purple-500/30 max-w-[12rem] truncate"><i class="fa-solid fa-mountain mr-0.5"></i>${escapeHtml(goal.title)}</span>` : ""}
                                     ${task.carriedFrom ? `<span class="px-1.5 py-0.5 rounded font-medium border bg-sky-500/10 text-sky-300 border-sky-500/30">⏩ 从 ${shortDay(task.carriedFrom)} 推迟来</span>` : ""}
-                                    ${postponed ? `<span ${live ? `onclick="event.stopPropagation(); postponeTask('${task.id}')" title="点击取消推迟"` : ""} class="px-1.5 py-0.5 rounded font-medium border bg-amber-500/15 text-amber-300 border-amber-500/40 ${live ? "cursor-pointer" : ""}">⏭ 已推迟到 ${shortDay(task.postponedTo)}${live ? " ✕" : ""}</span>` : ""}
+                                    ${postponed ? `<span ${m === "today" ? `onclick="event.stopPropagation(); postponeTask('${task.id}')" title="点击取消推迟"` : ""} class="px-1.5 py-0.5 rounded font-medium border bg-amber-500/15 text-amber-300 border-amber-500/40 ${m === "today" ? "cursor-pointer" : ""}">⏭ 已推迟到 ${shortDay(task.postponedTo)}${m === "today" ? " ✕" : ""}</span>` : ""}
                                     ${m === "past" && !task.completed && !postponed ? `<span class="px-1.5 py-0.5 rounded font-medium border bg-slate-800 text-slate-500 border-slate-700">未完成</span>` : ""}
                                     <span class="font-mono font-semibold text-cyan-400 ml-1">+${task.xp} XP</span>
                                     <span class="font-mono font-semibold text-amber-400">+${task.gold} 金</span>
                                 </div>
                             </div>
-                            ${m === "past" ? "" : `
+                            ${`
                             <div class="flex items-center gap-1 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
-                                ${task.completed ? "" : `<button onclick="postponeTask('${task.id}')" class="p-1.5 rounded-lg ${postponed ? "text-amber-300 bg-amber-500/10" : "text-slate-500 hover:text-amber-300 hover:bg-slate-800"} cursor-pointer" title="${live ? (postponed ? "取消推迟" : "推迟到明天（今天的记录会保留）") : "移到后一天"}"><i class="fa-solid fa-forward text-xs"></i></button>`}
+                                ${task.completed || m === "past" ? "" : `<button onclick="postponeTask('${task.id}')" class="p-1.5 rounded-lg ${postponed ? "text-amber-300 bg-amber-500/10" : "text-slate-500 hover:text-amber-300 hover:bg-slate-800"} cursor-pointer" title="${m === "today" ? (postponed ? "取消推迟" : "推迟到明天（今天的记录会保留）") : "移到后一天"}"><i class="fa-solid fa-forward text-xs"></i></button>`}
                                 <button onclick="openTaskModal('${task.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-cyan-400 hover:bg-slate-800 cursor-pointer" title="编辑"><i class="fa-solid fa-pen-to-square text-xs"></i></button>
                                 <button onclick="deleteTask('${task.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-slate-800 cursor-pointer" title="删除"><i class="fa-solid fa-trash-can text-xs"></i></button>
                             </div>`}
@@ -1930,34 +1931,37 @@
 
         // 点任务前面的大勾：有小步骤时，一次性全部勾上 / 全部取消
         function toggleTask(taskId, event) {
-            const task = state.tasks.find(t => t.id === taskId);
+            const k = vDate();
+            const task = dayList(k).find(t => t.id === taskId);
             if (!task) return;
             const target = !task.completed;
             (task.steps || []).forEach(x => { x.done = target; });
-            setTaskCompleted(task, target, event);
+            setTaskCompleted(task, target, event, k);
             saveState();
             renderAll();
         }
 
         // 勾一个小步骤；全部勾完 → 任务自动完成；已完成的任务取消任一步骤 → 任务变回未完成
         function toggleStep(taskId, stepId, event) {
-            const task = state.tasks.find(t => t.id === taskId);
+            const k = vDate();
+            const task = dayList(k).find(t => t.id === taskId);
             const step = task && (task.steps || []).find(x => x.id === stepId);
             if (!step) return;
             step.done = !step.done;
             const all = task.steps.every(x => x.done);
             if (all && !task.completed) {
-                setTaskCompleted(task, true, event);
+                setTaskCompleted(task, true, event, k);
                 showToast(`✅ 「${task.title}」的小步骤全部完成！`, "success");
             } else if (!all && task.completed) {
-                setTaskCompleted(task, false);
+                setTaskCompleted(task, false, null, k);
             }
             saveState();
             renderAll();
         }
 
         // 统一处理任务完成 / 取消完成：发放或扣回奖励、目标推进、当天统计
-        function setTaskCompleted(task, completed, event) {
+        // dayK：这项任务属于哪一天（默认今天）；奖励和统计都记到那一天
+        function setTaskCompleted(task, completed, event, dayK) {
             if (!!task.completed === completed) return;
             if (completed && task.postponedTo) {
                 const to = task.postponedTo;
@@ -1965,7 +1969,8 @@
                 setTimeout(() => showToast(`今天完成了，已取消推迟到 ${shortDay(to)} 的那一份`, "info"), 200);
             }
             const before = chestProgress();
-            const key = state.currentDate;
+            const key = dayK || state.currentDate;
+            const isToday = key === state.currentDate;
             const dayLog = state.log[key] || [];
 
             task.completed = completed;
@@ -1980,11 +1985,12 @@
             if (task.completed) next.push(logEntry(task));
             if (next.length) state.log[key] = next; else delete state.log[key];
 
-            state.dayTotals[key] = liveDailyTotal();
-            if (task.completed && event) spawnFloatingText(event.clientX, event.clientY, `+${task.xp} XP  +${task.gold} 金币`);
+            if (isToday) state.dayTotals[key] = liveDailyTotal();
+            if (task.completed && event) spawnFloatingText(event.clientX, event.clientY, `+${task.xp} XP  +${task.gold} 金币${isToday ? "" : `（记到 ${shortDay(key)}）`}`);
 
             // 刚刚达标 → 提示获得宝箱
             const after = chestProgress(), N = chestNeeds();
+            if (!isToday) return;
             if (!before.todayOk && after.todayOk) setTimeout(() => showToast(`🥉 今天已赚 ${after.today} 金，达到一天的工作量！获得 1 个铜宝箱`, "levelup"), 300);
             if (before.week < N.silver && after.week >= N.silver) setTimeout(() => showToast(`🥈 本周已赚 ${after.week} 金！获得 1 个银宝箱`, "levelup"), 900);
             if (before.month < N.gold && after.month >= N.gold) setTimeout(() => showToast(`🥇 本月已赚 ${after.month} 金！获得 1 个金宝箱`, "levelup"), 1500);
@@ -1999,13 +2005,28 @@
         function setViewDate(k) { if (!k) return; viewDate = k === state.currentDate ? null : k; renderTasks(); }
         function shiftView(n) { setViewDate(shiftDay(vDate(), n)); }
         function tplDayTasks() { return state.template.map(t => ({ ...taskFields(t), steps: daySteps(t, false), completed: false })); }
-        // 未来某天第一次被修改时，先按模板生成一份属于这一天的任务单
-        function ensureDay(k) { if (!state.days[k]) state.days[k] = { tasks: tplDayTasks() }; return state.days[k].tasks; }
+        // 没有保存任务单的过去某天：按模板 + 当天的完成记录还原一张任务单
+        function reconstructDay(k) {
+            const done = new Map((state.log[k] || []).map(e => [e.tid, e]));
+            const list = state.template.map(t => {
+                const ok = done.has(t.id);
+                return { ...taskFields(t), steps: daySteps(t, false).map(x => ({ ...x, done: ok })), completed: ok };
+            });
+            done.forEach((e, tid) => {
+                if (!state.template.some(t => t.id === tid)) list.push({ id: tid, title: e.title, desc: "", statId: e.statId, goalId: "", xp: e.xp, gold: e.gold, type: e.type || "DAILY", steps: [], completed: true });
+            });
+            return list;
+        }
+        function baseTasksFor(k) { return k < state.currentDate ? reconstructDay(k) : tplDayTasks(); }
+        // 某天第一次被修改时，先生成一份属于这一天的任务单（过去：还原；未来：按模板）
+        function ensureDay(k) { if (!state.days[k]) state.days[k] = { tasks: baseTasksFor(k), lived: k < state.currentDate }; return state.days[k].tasks; }
+        // 某一天可以操作的任务单（今天就是 state.tasks）
+        function dayList(k) { return k === state.currentDate ? state.tasks : ensureDay(k); }
         function viewTasks() {
             const k = vDate(), m = viewMode();
             if (m === "today") return state.tasks;
             if (state.days[k]) return state.days[k].tasks;
-            return m === "future" ? tplDayTasks() : null;
+            return baseTasksFor(k);
         }
         function relLabel(k) {
             const diff = Math.round((parseDay(k) - parseDay(state.currentDate)) / 86400000);
@@ -2032,6 +2053,8 @@
         function undoPostpone(t) {
             const d = state.days[t.postponedTo];
             if (d) d.tasks = d.tasks.filter(x => x.id !== t.postponeCopyId);
+            // 推迟到的那天已经是今天了：把今天那一份（还没完成的话）也去掉
+            if (t.postponedTo === state.currentDate) state.tasks = state.tasks.filter(x => x.id !== t.postponeCopyId || x.completed);
             delete t.postponedTo; delete t.postponeCopyId;
         }
 
@@ -2073,7 +2096,7 @@
             state.days[from] = { lived: true, tasks: clone(state.tasks) };
             const planned = state.days[today] ? state.days[today].tasks : tplDayTasks();
             delete state.days[today];
-            planned.forEach(t => { t.completed = false; delete t.postponedTo; delete t.postponeCopyId; });
+            planned.forEach(t => { t.completed = !!t.completed; delete t.postponedTo; delete t.postponeCopyId; }); // 提前勾掉的保持完成
             state.tasks = planned;
             // 采购清单：已经买到的移走，没买的留到新的一天
             state.shopping = state.shopping.filter(i => !i.done);
@@ -2119,8 +2142,7 @@
 
         function openTaskModal(taskId = null, fromTemplate = false) {
             taskModalFromTemplate = fromTemplate;
-            if (!fromTemplate && viewMode() === "past") return;
-            taskModalDate = !fromTemplate && viewMode() === "future" ? vDate() : null;
+            taskModalDate = !fromTemplate && viewMode() !== "today" ? vDate() : null;
             const tpl = taskId ? state.template.find(t => t.id === taskId) : null;
             const today = taskId ? (taskModalDate ? viewTasks() : state.tasks).find(t => t.id === taskId) : null;
             const task = fromTemplate ? (tpl || today) : (today || tpl);
@@ -2173,14 +2195,20 @@
                 if (t.steps.length && t.steps.every(x => x.done) && !t.completed) setTaskCompleted(t, true);
             };
 
-            // 未来某天：只改这一天的计划
+            // 过去或未来的某一天：只改这一天
             if (taskModalDate) {
-                const list = ensureDay(taskModalDate);
+                const k = taskModalDate;
+                const list = ensureDay(k);
                 const t = id ? list.find(x => x.id === id) : null;
-                if (t) Object.assign(t, data, { steps: buildSteps(t.steps, true) });
-                else list.push({ id: uid("task"), ...data, steps: buildSteps([], true), completed: false });
-                showToast(`已更新 ${shortDay(taskModalDate)} 的计划`, "success");
-                saveState(); closeModal("taskModal"); renderTasks();
+                if (t) {
+                    const wasDone = t.completed;
+                    // 已完成的任务改了金币/XP：先按旧值扣回，再按新值重新记
+                    if (wasDone) setTaskCompleted(t, false, null, k);
+                    Object.assign(t, data, { steps: buildSteps(t.steps, true) });
+                    if (wasDone || (t.steps.length && t.steps.every(x => x.done))) { t.steps.forEach(x => { x.done = true; }); setTaskCompleted(t, true, null, k); }
+                } else list.push({ id: uid("task"), ...data, steps: buildSteps([], true), completed: false });
+                showToast(`已更新 ${shortDay(k)} 的任务`, "success");
+                saveState(); closeModal("taskModal"); renderAll();
                 return;
             }
 
@@ -2209,13 +2237,15 @@
         }
 
         function deleteTask(taskId) {
-            if (viewMode() === "past") return;
-            if (viewMode() === "future") {
+            if (viewMode() !== "today") {
                 const k = vDate();
-                showConfirm(`从 ${shortDay(k)} 删除这项任务？`, "只影响这一天，模板和其他日子不变。", () => {
-                    state.days[k] = { tasks: ensureDay(k).filter(t => t.id !== taskId) };
+                showConfirm(`从 ${shortDay(k)} 删除这项任务？`, "只影响这一天，模板和其他日子不变。如果这项任务已完成，它带来的 XP 和金币会一起扣回。", () => {
+                    const list = ensureDay(k);
+                    const t = list.find(x => x.id === taskId);
+                    if (t && t.completed) setTaskCompleted(t, false, null, k);
+                    state.days[k].tasks = list.filter(x => x.id !== taskId);
                     state.tasks.forEach(t => { if (t.postponeCopyId === taskId) { delete t.postponedTo; delete t.postponeCopyId; } });
-                    saveState(); renderTasks();
+                    saveState(); renderAll();
                 });
                 return;
             }
@@ -3303,7 +3333,7 @@
 
         // ==================== 新版本检测 ====================
         // 每次上传新的 index.html 时把这个数字 +1，已打开的页面会提示刷新
-        const APP_VERSION = "17";
+        const APP_VERSION = "18";
         async function checkForUpdate() {
             if (!/^https?:/.test(location.protocol)) return;
             try {
