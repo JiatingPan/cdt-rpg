@@ -70,7 +70,7 @@
                 </div>
                 <h1 class="font-bold text-base sm:text-lg tracking-tight text-white truncate">
                     数字孪生学者 RPG
-                    <span class="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 ml-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 align-middle">v19</span>
+                    <span class="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 ml-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 align-middle">v20</span>
                 </h1>
             </div>
 
@@ -220,7 +220,7 @@
                 <!-- 今日餐饮 -->
                 <div class="glow-card rounded-2xl p-5">
                     <div class="flex items-center justify-between mb-3">
-                        <h3 class="font-bold text-sm text-slate-200 flex items-center gap-2"><i class="fa-solid fa-utensils text-orange-400"></i>今日餐饮</h3>
+                        <h3 class="font-bold text-sm text-slate-200 flex items-center gap-2"><i class="fa-solid fa-utensils text-orange-400"></i><span id="mealTitle">今日餐饮</span></h3>
                         <span id="mealSummary" class="text-[11px] text-slate-500"></span>
                     </div>
                     <div id="mealList" class="space-y-2.5"></div>
@@ -781,7 +781,7 @@
             streakPrevValue: 0,
             currentFilter: "ALL",
             updatedAt: 0,
-            schema: 13,
+            schema: 14,
             days: {},  // 每天的任务单：过去的日子 = 当天结束时的完整记录（lived: true）；未来的日子 = 单独改过的计划
             chestRules: { copper: 60, silver: 360, gold: 1300 }, // 宝箱门槛：当天 / 当周 / 当月赚到的金币
             claims: { copper: {}, silver: {}, gold: {} },             // 已开启的宝箱：{ 日期/周一/月份: 开启日 }
@@ -995,6 +995,11 @@
                 s.recordStart = CUT;
                 s.schema = 13;
             }
+            // v14：采购清单按天显示——给旧的采购项补上「添加日期」
+            if (ver < 14) {
+                (s.shopping || []).forEach(i => { if (!i.addedDay) i.addedDay = i.doneDay || s.currentDate || dayKey(); });
+                s.schema = 14;
+            }
         }
 
         function migrateV4(s, raw) {
@@ -1034,8 +1039,9 @@
             if (!s.currentDate) s.currentDate = dayKey();
             if (!s.recordStart) s.recordStart = s.currentDate;
             delete s.shopFreq;
-            // 已经买到的采购项：只要不是今天买的，就清掉（不依赖跨天那一下，同步回来的旧状态也会被清理）
-            s.shopping = s.shopping.filter(i => !(i.done && (!i.doneDay || i.doneDay < s.currentDate)));
+            // 采购项按天显示：保留历史，只清掉记录开始之前就买完的
+            s.shopping.forEach(i => { if (!i.addedDay) i.addedDay = i.doneDay || s.currentDate; });
+            s.shopping = s.shopping.filter(i => !(i.done && i.doneDay && s.recordStart && i.doneDay < s.recordStart));
             s.goals.forEach(g => {
                 if (!Array.isArray(g.milestones)) g.milestones = [];
                 g.checkins = Number(g.checkins || 0);
@@ -2076,7 +2082,7 @@
         let viewDate = null; // null = 今天
         function vDate() { return viewDate || state.currentDate; }
         function viewMode() { const k = vDate(); return k === state.currentDate ? "today" : (k < state.currentDate ? "past" : "future"); }
-        function setViewDate(k) { if (!k) return; viewDate = k === state.currentDate ? null : k; renderTasks(); }
+        function setViewDate(k) { if (!k) return; viewDate = k === state.currentDate ? null : k; renderTasks(); renderMeals(); }
         function shiftView(n) { setViewDate(shiftDay(vDate(), n)); }
         function tplDayTasks() { return state.template.map(t => ({ ...taskFields(t), steps: daySteps(t, false), completed: false })); }
         // 没有保存任务单的过去某天：按模板 + 当天的完成记录还原一张任务单
@@ -2174,8 +2180,6 @@
             delete state.days[today];
             planned.forEach(t => { t.completed = !!t.completed; delete t.postponedTo; delete t.postponeCopyId; }); // 提前勾掉的保持完成
             state.tasks = planned;
-            // 采购清单：已经买到的移走，没买的留到新的一天
-            state.shopping = state.shopping.filter(i => !i.done);
             state.currentDate = today;
             if (viewDate && viewDate === today) viewDate = null;
             saveState();
@@ -2409,10 +2413,12 @@
             skip: { label: "没吃", icon: "⏭", cls: "bg-slate-700/60 text-slate-300 border-slate-600" }
         };
 
-        function todayMeals() { return state.meals[state.currentDate] || {}; }
+        // 餐饮和采购清单都跟着日期栏走：看哪一天就显示哪一天
+        function todayMeals() { return state.meals[vDate()] || {}; }
 
         function setMeal(slot, field, value) {
-            const k = state.currentDate;
+            const k = vDate();
+            if (beforeStart(k)) return;
             const day = state.meals[k] || (state.meals[k] = {});
             const m = day[slot] || (day[slot] = { text: "", type: "" });
             if (field === "type") m.type = m.type === value ? "" : value; // 再点一次取消
@@ -2427,13 +2433,16 @@
         function renderMeals() {
             const el = document.getElementById("mealList");
             if (!el) return;
+            const k = vDate(), d = parseDay(k);
+            document.getElementById("mealTitle").textContent = k === state.currentDate ? "今日餐饮" : `${d.getMonth() + 1}/${d.getDate()} 的餐饮`;
+            const locked = beforeStart(k);
             const day = todayMeals();
             const recorded = MEAL_SLOTS.filter(s => day[s.key] && day[s.key].type).length;
-            document.getElementById("mealSummary").textContent = `已记录 ${recorded}/3`;
+            document.getElementById("mealSummary").textContent = locked ? "记录开始之前" : `已记录 ${recorded}/3`;
             el.innerHTML = MEAL_SLOTS.map(s => {
                 const m = day[s.key] || { text: "", type: "" };
                 return `
-                    <div class="bg-slate-900/70 border ${m.type ? "border-slate-700" : "border-slate-800"} rounded-xl p-2.5">
+                    <div class="bg-slate-900/70 border ${m.type ? "border-slate-700" : "border-slate-800"} rounded-xl p-2.5 ${locked ? "opacity-40 pointer-events-none" : ""}">
                         <div class="flex items-center gap-2 mb-1.5">
                             <span class="text-sm w-5 text-center">${s.icon}</span>
                             <span class="text-xs font-semibold text-slate-200 w-8 shrink-0">${s.label}</span>
@@ -2448,24 +2457,34 @@
             renderShopping();
         }
 
-        // ---------- 采购清单 ----------
-        function addShopItem(event, preset) {
+        // ---------- 采购清单（按天） ----------
+        // 某一天显示：从添加日起还没买的 + 当天买到的（打勾）；更早买掉的不再出现，没买的一直延续到买的那天
+        function shopItemsFor(k) {
+            return state.shopping.filter(i => i.addedDay <= k && (!i.done || i.doneDay >= k));
+        }
+        const boughtOn = (i, k) => i.done && i.doneDay === k;
+
+        function addShopItem(event) {
             if (event) event.preventDefault();
+            const k = vDate();
+            if (beforeStart(k)) return;
             const input = document.getElementById("shopInput");
-            const text = (preset || input.value).trim();
+            const text = input.value.trim();
             if (!text) return;
-            if (state.shopping.some(i => !i.done && i.text === text)) { showToast("清单里已经有了", "info"); return; }
-            state.shopping.push({ id: uid("buy"), text, done: false, doneDay: "" });
-            if (!preset) input.value = "";
+            if (shopItemsFor(k).some(i => !boughtOn(i, k) && i.text === text)) { showToast("清单里已经有了", "info"); return; }
+            state.shopping.push({ id: uid("buy"), text, addedDay: k, done: false, doneDay: "" });
+            input.value = "";
             saveState();
             renderShopping();
         }
 
+        // 在哪一天勾，就记成哪一天买到的；再点一次取消
         function toggleShopItem(id) {
+            const k = vDate();
             const i = state.shopping.find(x => x.id === id);
-            if (!i) return;
-            i.done = !i.done;
-            i.doneDay = i.done ? state.currentDate : "";
+            if (!i || beforeStart(k)) return;
+            if (boughtOn(i, k)) { i.done = false; i.doneDay = ""; }
+            else { i.done = true; i.doneDay = k; }
             saveState();
             renderShopping();
         }
@@ -2479,16 +2498,23 @@
         function renderShopping() {
             const list = document.getElementById("shopList");
             if (!list) return;
-            const todo = state.shopping.filter(i => !i.done);
-            const done = state.shopping.filter(i => i.done);
-            document.getElementById("shopSummary").textContent = todo.length ? `待买 ${todo.length} 项` : (done.length ? "都买齐了 ✓" : "");
-            list.innerHTML = [...todo, ...done].map(i => `
+            const k = vDate();
+            const locked = beforeStart(k);
+            const items = locked ? [] : shopItemsFor(k);
+            const todo = items.filter(i => !boughtOn(i, k));
+            const done = items.filter(i => boughtOn(i, k));
+            document.getElementById("shopInput").disabled = locked;
+            document.getElementById("shopSummary").textContent = locked ? "" : [todo.length ? `待买 ${todo.length} 项` : "", done.length ? `已买 ${done.length} 项` : ""].filter(Boolean).join(" · ");
+            list.innerHTML = [...todo, ...done].map(i => {
+                const b = boughtOn(i, k);
+                const carried = !b && i.addedDay < k;
+                return `
                 <div class="group flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800/50">
-                    <button onclick="toggleShopItem('${i.id}')" class="w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer ${i.done ? "bg-emerald-500 border-emerald-400 text-slate-950" : "border-slate-600 text-transparent"}"><i class="fa-solid fa-check text-[8px]"></i></button>
-                    <span onclick="toggleShopItem('${i.id}')" class="flex-1 text-xs cursor-pointer ${i.done ? "line-through text-slate-500" : "text-slate-200"}">${escapeHtml(i.text)}</span>
-                    <button onclick="removeShopItem('${i.id}')" class="text-slate-600 hover:text-rose-400 text-[10px] p-1 md:opacity-0 md:group-hover:opacity-100 cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
-                </div>`).join("") || `<p class="text-[11px] text-slate-500 px-2">清单是空的。没买的东西会自动留到第二天。</p>`;
-
+                    <button onclick="toggleShopItem('${i.id}')" class="w-4 h-4 rounded border flex items-center justify-center shrink-0 cursor-pointer ${b ? "bg-emerald-500 border-emerald-400 text-slate-950" : "border-slate-600 text-transparent"}"><i class="fa-solid fa-check text-[8px]"></i></button>
+                    <span onclick="toggleShopItem('${i.id}')" class="flex-1 text-xs cursor-pointer ${b ? "line-through text-slate-500" : "text-slate-200"}">${escapeHtml(i.text)}${carried ? `<span class="ml-1.5 text-[10px] text-slate-500">从 ${shortDay(i.addedDay)} 起</span>` : ""}</span>
+                    <button onclick="removeShopItem('${i.id}')" class="text-slate-600 hover:text-rose-400 text-[10px] p-1 md:opacity-0 md:group-hover:opacity-100 cursor-pointer" title="删除这一项"><i class="fa-solid fa-xmark"></i></button>
+                </div>`;
+            }).join("") || `<p class="text-[11px] text-slate-500 px-2">${locked ? "记录开始之前" : "这一天没有要买的东西。没买的会一直留到买的那天。"}</p>`;
         }
 
         // ==================== 清除所有记录，重新开始 ====================
@@ -2530,6 +2556,7 @@
             state.meals = {};
             state.history = [];
             state.shopping = state.shopping.filter(i => !i.done);
+            state.shopping.forEach(i => { i.addedDay = dayKey(); });
             state.streak = 0; state.streakLastDay = ""; state.streakPrevDay = ""; state.streakPrevValue = 0;
             state.tasks.forEach(t => { t.completed = false; t.carry = false; delete t.carriedFrom; (t.steps || []).forEach(x => { x.done = false; }); });
             state.goals.forEach(g => {
@@ -3404,7 +3431,7 @@
 
         // ==================== 新版本检测 ====================
         // 每次上传新的 index.html 时把这个数字 +1，已打开的页面会提示刷新
-        const APP_VERSION = "19";
+        const APP_VERSION = "20";
         async function checkForUpdate() {
             if (!/^https?:/.test(location.protocol)) return;
             try {
