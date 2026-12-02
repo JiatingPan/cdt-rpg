@@ -70,7 +70,7 @@
                 </div>
                 <h1 class="font-bold text-base sm:text-lg tracking-tight text-white truncate">
                     数字孪生学者 RPG
-                    <span class="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 ml-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 align-middle">v18</span>
+                    <span class="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 ml-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 align-middle">v19</span>
                 </h1>
             </div>
 
@@ -234,7 +234,6 @@
                             <input type="text" id="shopInput" maxlength="40" placeholder="要买什么？例如：鸡蛋 1 盒" class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500">
                             <button type="submit" class="px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-semibold cursor-pointer"><i class="fa-solid fa-plus"></i></button>
                         </form>
-                        <div id="shopQuick" class="flex flex-wrap gap-1 mb-2"></div>
                         <div id="shopList" class="space-y-1"></div>
                     </div>
                 </div>
@@ -782,7 +781,7 @@
             streakPrevValue: 0,
             currentFilter: "ALL",
             updatedAt: 0,
-            schema: 12,
+            schema: 13,
             days: {},  // 每天的任务单：过去的日子 = 当天结束时的完整记录（lived: true）；未来的日子 = 单独改过的计划
             chestRules: { copper: 60, silver: 360, gold: 1300 }, // 宝箱门槛：当天 / 当周 / 当月赚到的金币
             claims: { copper: {}, silver: {}, gold: {} },             // 已开启的宝箱：{ 日期/周一/月份: 开启日 }
@@ -823,7 +822,7 @@
             bonusGold: {},  // 里程碑、目标奖励等非任务收入：{ 日期: 金币 }
             meals: {},      // 每天三餐：{ 日期: { breakfast: { text, type, done }, lunch, dinner } }
             shopping: [],   // 采购清单：[{ id, text, done, doneDay }]
-            shopFreq: {},   // 买过的东西和次数，用来生成「常买」快捷按钮
+            recordStart: "", // 记录从哪一天开始；这之前的日子不显示、不能编辑
             resetId: "",    // 每次「清除所有记录」都会换一个新 id，云同步不会把旧记录合并回来
             currentDate: "",
             rewards: [
@@ -975,6 +974,27 @@
                 });
                 s.schema = 12;
             }
+            // v13：只保留 2026-12-01 起的记录；去掉「常买」记录
+            if (ver < 13) {
+                const CUT = "2026-12-01";
+                ["log", "repaired", "bonusGold", "meals", "days", "dayTotals"].forEach(f => {
+                    if (s[f]) Object.keys(s[f]).forEach(k => { if (k < CUT) delete s[f][k]; });
+                });
+                if (Array.isArray(s.history)) s.history = s.history.filter(h => {
+                    if (h.day) return h.day >= CUT;
+                    const m = /^(\d{2})-(\d{2})/.exec(h.time || "");
+                    return m ? `2026-${m[1]}-${m[2]}` >= CUT : false;
+                });
+                if (s.claims) {
+                    const keepWeek = weekStart(CUT); // 包含 12/1 的那一周
+                    Object.keys(s.claims.copper || {}).forEach(k => { if (k < CUT) delete s.claims.copper[k]; });
+                    Object.keys(s.claims.silver || {}).forEach(k => { if (k < keepWeek) delete s.claims.silver[k]; });
+                    Object.keys(s.claims.gold || {}).forEach(k => { if (k < CUT.slice(0, 7)) delete s.claims.gold[k]; });
+                }
+                delete s.shopFreq;
+                s.recordStart = CUT;
+                s.schema = 13;
+            }
         }
 
         function migrateV4(s, raw) {
@@ -1009,9 +1029,13 @@
             const base = clone(DEFAULT_STATE);
             const s = { ...base, ...(obj || {}) };
             ["stats", "tasks", "rewards", "history", "goals", "chests", "perks", "template", "shopping"].forEach(k => { if (!Array.isArray(s[k])) s[k] = clone(base[k]); });
-            ["log", "repaired", "bonusGold", "meals", "shopFreq", "dayTotals", "days"].forEach(k => { if (!s[k] || typeof s[k] !== "object" || Array.isArray(s[k])) s[k] = {}; });
+            ["log", "repaired", "bonusGold", "meals", "dayTotals", "days"].forEach(k => { if (!s[k] || typeof s[k] !== "object" || Array.isArray(s[k])) s[k] = {}; });
             migrate(s, obj);
             if (!s.currentDate) s.currentDate = dayKey();
+            if (!s.recordStart) s.recordStart = s.currentDate;
+            delete s.shopFreq;
+            // 已经买到的采购项：只要不是今天买的，就清掉（不依赖跨天那一下，同步回来的旧状态也会被清理）
+            s.shopping = s.shopping.filter(i => !(i.done && (!i.doneDay || i.doneDay < s.currentDate)));
             s.goals.forEach(g => {
                 if (!Array.isArray(g.milestones)) g.milestones = [];
                 g.checkins = Number(g.checkins || 0);
@@ -1043,7 +1067,7 @@
 
         // 所有数据改动都走这里：本地保存 + 排队上传云端
         function saveState() {
-            state.updatedAt = Date.now();
+            state.updatedAt = Math.max(Date.now(), (state.updatedAt || 0) + 1);
             persistLocal();
             schedulePush();
         }
@@ -1100,21 +1124,92 @@
             pushTimer = setTimeout(() => { pushTimer = null; cloudPush(); }, 1200);
         }
 
-        async function cloudPush({ keepalive = false } = {}) {
-            if (!syncEnabled()) return;
-            setSyncStatus("busy");
+        // ---------- 云同步核心：先比较，再决定拉取还是上传 ----------
+        // syncCfg.baseAt = 上一次和云端对齐时的版本号（updatedAt）
+        // · 云端变了、本机没改 → 用云端
+        // · 本机改了、云端没变 → 上传
+        // · 两边都改了 → 以云端为准（另一台设备的改动不会被覆盖），再把本机的每日记录合并进去
+        let syncing = false;
+
+        async function fetchRemote() {
+            const gist = await gh(`/gists/${syncCfg.gistId}`);
+            const f = gist.files && gist.files[GIST_FILE];
+            if (!f) return null;
+            let content = f.content;
+            if (f.truncated && f.raw_url) content = await (await fetch(f.raw_url, { cache: "no-store" })).text();
+            return normalizeState(JSON.parse(content));
+        }
+
+        async function pushNow({ keepalive = false } = {}) {
+            const body = JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify(state) } } });
+            await gh(`/gists/${syncCfg.gistId}`, {
+                method: "PATCH",
+                keepalive: keepalive && body.length < 60000, // 浏览器限制 keepalive 请求体 64KB
+                body
+            });
+            syncCfg.baseAt = state.updatedAt;
+            markSynced();
+        }
+
+        function adoptRemote(remote) {
+            const keepFilter = state.currentFilter;
+            state = remote;
+            state.currentFilter = keepFilter;
+            syncCfg.baseAt = remote.updatedAt;
+            persistLocal();
+            renderAll();
+            markSynced();
+        }
+
+        async function syncCycle({ force = false, silent = true, quiet = false } = {}) {
+            if (!syncEnabled() || syncing) return;
+            syncing = true;
+            if (!quiet) setSyncStatus("busy");
+            let adopted = false;
             try {
-                const body = JSON.stringify({ files: { [GIST_FILE]: { content: JSON.stringify(state) } } });
-                await gh(`/gists/${syncCfg.gistId}`, {
-                    method: "PATCH",
-                    keepalive: keepalive && body.length < 60000, // 浏览器限制 keepalive 请求体 64KB
-                    body
-                });
-                markSynced();
+                const remote = await fetchRemote();
+                const base = Number(syncCfg.baseAt || 0);
+                if (!remote) {
+                    await pushNow();
+                } else if (force) {
+                    adoptRemote(remote); adopted = true;
+                    showToast("已载入云端最新存档", "success");
+                } else {
+                    const remoteChanged = remote.updatedAt !== base;
+                    const localDirty = state.updatedAt !== base;
+                    if (remoteChanged && localDirty) {
+                        const before = JSON.stringify(remote);
+                        mergeLogs(remote, state);
+                        const merged = JSON.stringify(remote) !== before;
+                        adoptRemote(remote); adopted = true;
+                        if (merged) { state.updatedAt = Math.max(Date.now(), remote.updatedAt + 1); persistLocal(); await pushNow(); }
+                        if (!silent) showToast("另一台设备有更新，已载入云端存档并合并本机记录", "info");
+                    } else if (remoteChanged) {
+                        adoptRemote(remote); adopted = true;
+                        if (!silent) showToast("已载入云端最新存档", "success");
+                    } else if (localDirty) {
+                        await pushNow();
+                    } else {
+                        markSynced();
+                    }
+                }
             } catch (e) {
                 console.error(e);
                 setSyncStatus("error", syncErrorText(e));
+            } finally {
+                syncing = false;
             }
+            if (adopted) checkRollover();
+        }
+
+        // 上传：也先走一遍比较，云端被别的设备改过就不会覆盖
+        async function cloudPush({ keepalive = false } = {}) {
+            if (!syncEnabled()) return;
+            if (keepalive) { // 页面马上要关闭，来不及先比较，直接上传刚才的改动
+                try { await pushNow({ keepalive: true }); } catch (e) { setSyncStatus("error", syncErrorText(e)); }
+                return;
+            }
+            await syncCycle();
         }
 
         // 两台设备的存档以较新的为准，但过去日子的打卡记录取并集，避免统计丢失
@@ -1137,38 +1232,9 @@
             }));
         }
 
-        // force=true：无论新旧，直接用云端覆盖本机（用于第二台设备首次连接）
         async function cloudPull({ force = false, silent = true, quiet = false } = {}) {
-            if (!syncEnabled() || pushTimer) return;
-            if (!quiet) setSyncStatus("busy");
-            try {
-                const gist = await gh(`/gists/${syncCfg.gistId}`);
-                const f = gist.files && gist.files[GIST_FILE];
-                if (!f) { await cloudPush(); return; }
-                let content = f.content;
-                if (f.truncated && f.raw_url) content = await (await fetch(f.raw_url, { cache: "no-store" })).text();
-                const remote = normalizeState(JSON.parse(content));
-
-                if (force || remote.updatedAt > state.updatedAt) {
-                    const keepFilter = state.currentFilter;
-                    if (!force) mergeLogs(remote, state);
-                    state = remote;
-                    state.currentFilter = keepFilter;
-                    persistLocal();
-                    renderAll();
-                    if (!silent || force) showToast("已载入云端最新存档", "success");
-                    markSynced();
-                    checkRollover();
-                } else if (remote.updatedAt < state.updatedAt) {
-                    mergeLogs(state, remote);
-                    await cloudPush();
-                } else {
-                    markSynced();
-                }
-            } catch (e) {
-                console.error(e);
-                setSyncStatus("error", syncErrorText(e));
-            }
+            if (!syncEnabled() || (pushTimer && !force)) return;
+            await syncCycle({ force, silent, quiet });
         }
 
         async function connectSync() {
@@ -1190,6 +1256,7 @@
                         })
                     });
                     syncCfg.gistId = g.id;
+                    syncCfg.baseAt = state.updatedAt;
                     saveSyncCfg();
                     markSynced();
                     renderSyncModal();
@@ -1523,9 +1590,10 @@
             const title = m === "today" ? "今日任务" : m === "past" ? `${d.getMonth() + 1}/${d.getDate()} 的记录` : `${d.getMonth() + 1}/${d.getDate()} 的计划`;
             document.getElementById("taskPanelTitle").textContent = title;
             const addBtn = document.getElementById("addTaskBtn");
-            addBtn.classList.remove("hidden");
+            addBtn.classList.toggle("hidden", beforeStart(k));
             let badge = "";
-            if (m === "past") badge = state.days[k]
+            if (m === "past" && beforeStart(k)) badge = `<span class="px-2 py-1 rounded-lg bg-slate-800 text-slate-500 border border-slate-700">记录开始之前</span>`;
+            else if (m === "past") badge = state.days[k]
                 ? `<span class="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700">📜 记录 · 可补勾和修改</span>`
                 : `<span class="px-2 py-1 rounded-lg bg-slate-800 text-slate-400 border border-slate-700">📜 没有保存的任务单，按模板和完成记录还原，可补记</span>`;
             if (m === "future") badge = state.days[k]
@@ -1577,7 +1645,7 @@
                 const n = k === today ? state.tasks.filter(t => t.completed).length : (state.log[k] || []).length;
                 const total = k === today ? state.tasks.length : (state.days[k] ? state.days[k].tasks.length : 0);
                 const planned = future && state.days[k];
-                const hasRecord = past && (state.days[k] || state.log[k]);
+                const hasRecord = past && !beforeStart(k) && (state.days[k] || state.log[k]);
                 let bg = "rgba(30,41,59,0.5)";
                 if (!future && n) bg = heatBg(n);
                 if (planned) bg = "rgba(168,85,247,0.18)";
@@ -1615,6 +1683,10 @@
 
             if (!list) {
                 const done = state.log[k] || [];
+                if (beforeStart(k)) {
+                    container.innerHTML = `<div class="text-center py-10 px-4 border border-dashed border-slate-800 rounded-2xl"><div class="text-3xl mb-2">📭</div><p class="text-sm text-slate-400">记录从 ${shortDay(state.recordStart)} 开始，这一天之前没有记录</p></div>`;
+                    return;
+                }
                 container.innerHTML = done.length
                     ? `<p class="text-xs text-slate-500 mb-2">这一天没有保存完整的任务单，下面是当天完成的任务：</p>` + done.map(e => `
                         <div class="rounded-xl p-3 border bg-slate-900/40 border-emerald-500/30 flex items-center gap-3">
@@ -1886,7 +1958,7 @@
         function repairCost() { return REPAIR_GOLD; }
 
         function canRepair(k) {
-            return k < state.currentDate && k >= shiftDay(state.currentDate, -30) && !hasCheckin(k);
+            return !beforeStart(k) && k < state.currentDate && k >= shiftDay(state.currentDate, -30) && !hasCheckin(k);
         }
 
         // 补签：优先用掉 1 个铜宝箱；没有铜宝箱时用 50 金币
@@ -1932,6 +2004,7 @@
         // 点任务前面的大勾：有小步骤时，一次性全部勾上 / 全部取消
         function toggleTask(taskId, event) {
             const k = vDate();
+            if (beforeStart(k)) return;
             const task = dayList(k).find(t => t.id === taskId);
             if (!task) return;
             const target = !task.completed;
@@ -1944,6 +2017,7 @@
         // 勾一个小步骤；全部勾完 → 任务自动完成；已完成的任务取消任一步骤 → 任务变回未完成
         function toggleStep(taskId, stepId, event) {
             const k = vDate();
+            if (beforeStart(k)) return;
             const task = dayList(k).find(t => t.id === taskId);
             const step = task && (task.steps || []).find(x => x.id === stepId);
             if (!step) return;
@@ -2017,6 +2091,7 @@
             });
             return list;
         }
+        function beforeStart(k) { return !!state.recordStart && k < state.recordStart; }
         function baseTasksFor(k) { return k < state.currentDate ? reconstructDay(k) : tplDayTasks(); }
         // 某天第一次被修改时，先生成一份属于这一天的任务单（过去：还原；未来：按模板）
         function ensureDay(k) { if (!state.days[k]) state.days[k] = { tasks: baseTasksFor(k), lived: k < state.currentDate }; return state.days[k].tasks; }
@@ -2026,6 +2101,7 @@
             const k = vDate(), m = viewMode();
             if (m === "today") return state.tasks;
             if (state.days[k]) return state.days[k].tasks;
+            if (beforeStart(k)) return null; // 记录开始之前：不显示模板
             return baseTasksFor(k);
         }
         function relLabel(k) {
@@ -2142,6 +2218,7 @@
 
         function openTaskModal(taskId = null, fromTemplate = false) {
             taskModalFromTemplate = fromTemplate;
+            if (!fromTemplate && beforeStart(vDate())) return;
             taskModalDate = !fromTemplate && viewMode() !== "today" ? vDate() : null;
             const tpl = taskId ? state.template.find(t => t.id === taskId) : null;
             const today = taskId ? (taskModalDate ? viewTasks() : state.tasks).find(t => t.id === taskId) : null;
@@ -2389,8 +2466,6 @@
             if (!i) return;
             i.done = !i.done;
             i.doneDay = i.done ? state.currentDate : "";
-            state.shopFreq[i.text] = Math.max(0, (state.shopFreq[i.text] || 0) + (i.done ? 1 : -1));
-            if (!state.shopFreq[i.text]) delete state.shopFreq[i.text];
             saveState();
             renderShopping();
         }
@@ -2414,11 +2489,6 @@
                     <button onclick="removeShopItem('${i.id}')" class="text-slate-600 hover:text-rose-400 text-[10px] p-1 md:opacity-0 md:group-hover:opacity-100 cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
                 </div>`).join("") || `<p class="text-[11px] text-slate-500 px-2">清单是空的。没买的东西会自动留到第二天。</p>`;
 
-            const inList = new Set(todo.map(i => i.text));
-            const quick = Object.entries(state.shopFreq).filter(([t]) => !inList.has(t)).sort((a, b) => b[1] - a[1]).slice(0, 8);
-            document.getElementById("shopQuick").innerHTML = quick.length
-                ? `<span class="text-[10px] text-slate-500 mr-0.5 self-center">常买：</span>` + quick.map(([t]) => `<button onclick="addShopItem(null, ${escapeHtml(JSON.stringify(t))})" class="px-1.5 py-0.5 rounded-md text-[10px] border border-slate-700 text-slate-400 hover:text-emerald-300 hover:border-emerald-500/40 cursor-pointer">+ ${escapeHtml(t)}</button>`).join("")
-                : "";
         }
 
         // ==================== 清除所有记录，重新开始 ====================
@@ -2471,6 +2541,7 @@
             state.days = {};
             state.tasks.forEach(t => { delete t.postponedTo; delete t.postponeCopyId; });
             state.resetId = uid("reset");
+            state.recordStart = dayKey();
             state.currentDate = dayKey();
             statsSelected = null; statsMonth = null;
 
@@ -3333,7 +3404,7 @@
 
         // ==================== 新版本检测 ====================
         // 每次上传新的 index.html 时把这个数字 +1，已打开的页面会提示刷新
-        const APP_VERSION = "18";
+        const APP_VERSION = "19";
         async function checkForUpdate() {
             if (!/^https?:/.test(location.protocol)) return;
             try {
