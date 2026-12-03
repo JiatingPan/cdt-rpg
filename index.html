@@ -70,7 +70,7 @@
                 </div>
                 <h1 class="font-bold text-base sm:text-lg tracking-tight text-white truncate">
                     数字孪生学者 RPG
-                    <span class="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 ml-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 align-middle">v20</span>
+                    <span class="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 ml-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 align-middle">v21</span>
                 </h1>
             </div>
 
@@ -1916,11 +1916,56 @@
         function renderHistory() {
             const c = document.getElementById("historyListContainer");
             if (!state.history.length) { c.innerHTML = `<p class="text-xs text-slate-500 text-center py-4">还没有兑换过战利品</p>`; return; }
-            c.innerHTML = state.history.map(item => `
-                <div class="flex items-center justify-between text-xs bg-slate-900/60 border border-slate-800/80 rounded-lg px-3 py-2">
+            c.innerHTML = state.history.map((item, idx) => `
+                <div class="flex items-center justify-between gap-2 text-xs bg-slate-900/60 border border-slate-800/80 rounded-lg px-3 py-2">
                     <div class="flex items-center gap-2 min-w-0"><span>${escapeHtml(item.icon || "🎁")}</span><span class="text-slate-200 truncate font-medium">${escapeHtml(item.title)}</span></div>
-                    <div class="flex items-center gap-2 shrink-0 text-[11px] font-mono"><span class="text-amber-400">${Number(item.cost) ? `-${item.cost}G` : "🔑"}</span><span class="text-slate-500">${escapeHtml(item.time)}</span></div>
+                    <div class="flex items-center gap-2 shrink-0 text-[11px] font-mono">
+                        <span class="text-amber-400">${Number(item.cost) ? `-${item.cost}G` : "🔑"}</span><span class="text-slate-500">${escapeHtml(item.time)}</span>
+                        ${undoInfo(item) ? `<button onclick="undoHistory(${idx})" class="px-1.5 py-0.5 rounded-md font-sans text-[10px] text-slate-400 border border-slate-700 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer" title="误点了？撤销这次兑换"><i class="fa-solid fa-rotate-left mr-0.5"></i>撤销</button>` : ""}
+                    </div>
                 </div>`).join("");
+        }
+
+        // ---------- 撤销兑换：宝箱放回去 / 金币退回 ----------
+        // 新记录直接带着用的是哪个宝箱；以前的记录从标题「铜宝箱（12/2）：…」里找回对应的宝箱
+        function undoInfo(item) {
+            if (item.kind === "reward") return { kind: "reward" };
+            if (item.kind === "chest" && item.claimTier && item.period) return { kind: "chest", tier: item.claimTier, period: item.period, bonus: Number(item.bonus || 0) };
+            const m = /^(铜|银|金)宝箱（(.+?)）：/.exec(item.title || "");
+            if (m) {
+                const tier = { 铜: "copper", 银: "silver", 金: "gold" }[m[1]];
+                const label = m[2];
+                const period = Object.keys(state.claims[tier] || {}).find(p => claimLabel(tier, p) === label && !String(state.claims[tier][p]).startsWith("repair"));
+                return period ? { kind: "chest", tier, period, bonus: 0 } : null;
+            }
+            // 没有标记的旧固定兑换：花了金币、又不是补签
+            if (!item.kind && Number(item.cost) > 0 && !/^补签/.test(item.title || "")) return { kind: "reward" };
+            return null;
+        }
+
+        function undoHistory(idx) {
+            const item = state.history[idx];
+            const info = item && undoInfo(item);
+            if (!info) return;
+            const msg = info.kind === "chest"
+                ? `「${item.title}」会被撤销，这个宝箱放回商店，可以重新开${info.bonus ? `；那次暴击送的 ${info.bonus} 金币会收回` : ""}。`
+                : `「${item.title}」会被撤销，退回 ${item.cost} 金币。`;
+            showConfirm("撤销这次兑换？", msg, () => {
+                if (info.kind === "chest") {
+                    delete state.claims[info.tier][info.period];
+                    if (info.bonus) {
+                        state.gold = Math.max(0, state.gold - info.bonus);
+                        const k = item.day || state.currentDate;
+                        state.bonusGold[k] = (state.bonusGold[k] || 0) - info.bonus;
+                        if (!state.bonusGold[k]) delete state.bonusGold[k];
+                    }
+                } else {
+                    state.gold += Number(item.cost || 0);
+                }
+                state.history.splice(idx, 1);
+                saveState(); renderAll();
+                showToast(info.kind === "chest" ? "🔄 已撤销，宝箱放回去了" : `🔄 已撤销，退回 ${item.cost} 金币`, "success");
+            }, { confirmText: "撤销" });
         }
 
         // ==================== 每日任务 ====================
@@ -2914,7 +2959,7 @@
             showConfirm(`兑换「${r.title}」`, `将消耗 ${r.cost} 金币。兑换后请尽情享受！`, () => {
                 state.gold -= r.cost;
                 const n = new Date(), p = (x) => String(x).padStart(2, "0");
-                state.history.unshift({ icon: r.icon, title: r.title, cost: r.cost, time: nowStamp(), day: state.currentDate });
+                state.history.unshift({ icon: r.icon, title: r.title, cost: r.cost, kind: "reward", time: nowStamp(), day: state.currentDate });
                 saveState(); renderAll();
                 showToast(`🎉 成功兑换「${r.title}」！`, "levelup");
             });
@@ -3203,6 +3248,7 @@
                 title: `${d.chest.name}（${d.label}）：${text}`,
                 perkText: text,
                 cost: 0,
+                kind: "chest", claimTier: d.claimTier, period: d.period, bonus: d.rarity === "bonus" ? d.refund : 0,
                 day: state.currentDate,
                 time: `${pad(n.getMonth() + 1)}-${pad(n.getDate())} ${pad(n.getHours())}:${pad(n.getMinutes())}`
             });
@@ -3431,7 +3477,7 @@
 
         // ==================== 新版本检测 ====================
         // 每次上传新的 index.html 时把这个数字 +1，已打开的页面会提示刷新
-        const APP_VERSION = "20";
+        const APP_VERSION = "21";
         async function checkForUpdate() {
             if (!/^https?:/.test(location.protocol)) return;
             try {
